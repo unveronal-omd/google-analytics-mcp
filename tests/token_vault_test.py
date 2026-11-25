@@ -104,7 +104,7 @@ class TestTokenVault(unittest.IsolatedAsyncioTestCase):
             status=401,
             body={"error": "federated_connection_refresh_token_not_found"},
         )
-        with self.assertRaisesRegex(token_vault.GoogleTokenError, "reconnect"):
+        with self.assertRaisesRegex(token_vault.GoogleTokenError, "/connect"):
             await token_vault.get_google_access_token(
                 "user-a", "t", transport=transport
             )

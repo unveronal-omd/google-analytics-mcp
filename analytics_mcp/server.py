@@ -52,17 +52,18 @@ from mcp.server.auth.routes import (
     build_resource_metadata_url,
     create_protected_resource_routes,
 )
+from analytics_mcp import connect
 from analytics_mcp.token_vault import (
     ANALYTICS_READONLY_SCOPE,
     DEFAULT_AUTH0_DOMAIN,
+    DEFAULT_PUBLIC_BASE_URL,
 )
 
 
 AUTH0_DOMAIN = os.environ.get("AUTH0_DOMAIN", DEFAULT_AUTH0_DOMAIN).strip()
 AUTH0_ISSUER = f"https://{AUTH0_DOMAIN}/"
 MCP_AUDIENCE = os.environ.get(
-    "MCP_AUDIENCE",
-    "https://ga4-mcp-server-180590969315.europe-west3.run.app/mcp/",
+    "MCP_AUDIENCE", f"{DEFAULT_PUBLIC_BASE_URL}/mcp/"
 ).strip()
 REQUIRED_SCOPE = "use:mcp"
 AUTH0_GOOGLE_CONNECTION = (
@@ -189,6 +190,7 @@ http_app = Starlette(
     routes=[
         Route("/authorize", endpoint=authorize_proxy, methods=["GET"]),
         Route("/token", endpoint=token_proxy, methods=["POST"]),
+        *connect.routes,
         *create_protected_resource_routes(
             resource_url=auth_settings.resource_server_url,
             authorization_servers=[auth_settings.issuer_url],

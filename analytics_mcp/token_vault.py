@@ -28,6 +28,9 @@ import httpx
 
 ANALYTICS_READONLY_SCOPE = "https://www.googleapis.com/auth/analytics.readonly"
 DEFAULT_AUTH0_DOMAIN = "dev-qcfguwv7uyogdyng.us.auth0.com"
+DEFAULT_PUBLIC_BASE_URL = (
+    "https://ga4-mcp-server-180590969315.europe-west3.run.app"
+)
 
 _GRANT_TYPE = (
     "urn:auth0:params:oauth:grant-type:token-exchange:"
@@ -41,11 +44,18 @@ _REQUESTED_TOKEN_TYPE = (
 # Refresh a cached token this many seconds before it expires.
 _EXPIRY_MARGIN_SECONDS = 120
 
-_RECONNECT_HINT = (
-    "Disconnect and reconnect the Google Analytics MCP server, then sign in "
-    "with a Google account that has access to the GA4 properties and allow "
-    "Google Analytics access."
-)
+
+def _connect_hint() -> str:
+    base = (
+        os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+        or DEFAULT_PUBLIC_BASE_URL
+    )
+    return (
+        f"Open {base}/connect in your browser, sign in with the Google account "
+        "that has access to your GA4 properties, allow Google Analytics "
+        "access, then try again. This is needed once per user."
+    )
+
 
 # Maps Auth0 user ID (sub) -> (Google access token, expiry as time.monotonic()).
 _cache: dict[str, tuple[str, float]] = {}
@@ -126,7 +136,7 @@ async def get_google_access_token(
         _log_auth0_error(response)
         if response.status_code in (400, 401, 403):
             raise GoogleTokenError(
-                f"Your Google account is not connected. {_RECONNECT_HINT}"
+                f"Your Google account is not connected. {_connect_hint()}"
             )
         raise GoogleTokenError(
             "The sign-in service returned an error. Try again shortly."
@@ -147,7 +157,7 @@ async def get_google_access_token(
             file=sys.stderr,
         )
         raise GoogleTokenError(
-            f"Google Analytics access was not granted. {_RECONNECT_HINT}"
+            f"Google Analytics access was not granted. {_connect_hint()}"
         )
 
     expires_in = int(body.get("expires_in", 0))
