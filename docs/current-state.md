@@ -18,7 +18,7 @@ user's token, so each user sees only the properties their account can access.
 |---|---|
 | Auth0 JWT validation on `/mcp` (JWKS, issuer, audience, `use:mcp` scope) | Done (`analytics_mcp/server.py`) |
 | Discovery: protected-resource metadata names this server; `/.well-known/oauth-authorization-server` | Done |
-| GA4 calls with the user's Google token | **Working** (2026-11-25). `get_account_summaries` returns the signed-in user's own properties. Second-user test pending. |
+| GA4 calls with the user's Google token | **Working** (2026-11-25). `get_account_summaries` returns the signed-in user's own properties. Second-user test passed (2026-11-25): each user sees only their own properties. |
 | Google connect step inside the connector sign-in | **Working** (2026-11-25): revision `ga4-mcp-server-00010-zbq` (commit `2c6a4ee`, merged into `main`). Reconnecting in Claude runs Google sign-in and the Analytics permission screen, with no link to paste. |
 | GA4 clients per call | Done (tools call `create_*_client()` each time) |
 | Config via env vars | Deployed |
@@ -29,7 +29,7 @@ Rollback (route traffic to an earlier revision):
 - `ga4-mcp-server-00006-x5z`: shared service-account version.
 `gcloud run services update-traffic ga4-mcp-server --region europe-west3 --project ga4-mcp-server-509310 --to-revisions <revision>=100`
 Build: the trigger `ga4-mcp-build` (manual, europe-west3) tags `:latest`; deploy by digest.
-Branch `per-user-google-auth` was fast-forwarded into `main` after the live test (2026-11-25).
+Branch `per-user-google-auth` was fast-forwarded into `main` after the live test and then deleted (2026-11-25). Builds use `main`.
 
 ## Per-user code (2026-11-25)
 - `analytics_mcp/token_vault.py`: exchanges the user's Auth0 token for a Google
@@ -186,7 +186,7 @@ GA4 MCP app's Allowed Callback URLs.
 
 ### Phase 5: Verify
 1. No token / invalid token → 401.
-2. Two users with different Google accounts each see only their own properties in `get_account_summaries`.
+2. Done (2026-11-25): two users with different Google accounts each see only their own properties in `get_account_summaries`.
 3. A token older than 1h still works (Token Vault refresh).
 4. stdio mode still works locally with ADC.
 
