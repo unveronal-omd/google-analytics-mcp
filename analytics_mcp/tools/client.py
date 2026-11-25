@@ -15,12 +15,14 @@
 """Client initialization for the Google Analytics APIs."""
 
 import contextlib
+import contextvars
 import subprocess
 import threading
 from importlib import metadata
 from unittest.mock import patch
 
 import google.auth
+import google.oauth2.credentials
 from google.analytics import (
     admin_v1beta,
     data_v1beta,
@@ -75,9 +77,32 @@ def prevent_stdio_inheritance():
         yield
 
 
+# The signed-in user's Google credentials for the current tool call (remote
+# HTTP mode). When unset (local stdio mode), Application Default Credentials
+# are used.
+_user_credentials: contextvars.ContextVar[
+    google.oauth2.credentials.Credentials | None
+] = contextvars.ContextVar("user_credentials", default=None)
+
+
+@contextlib.contextmanager
+def user_credentials(access_token: str):
+    """Makes API clients created inside this block use the user's token."""
+    reset_token = _user_credentials.set(
+        google.oauth2.credentials.Credentials(token=access_token)
+    )
+    try:
+        yield
+    finally:
+        _user_credentials.reset(reset_token)
+
+
 def _get_credentials():
     global _CREDENTIALS
     # Expected to be called under _client_lock
+    user_creds = _user_credentials.get()
+    if user_creds is not None:
+        return user_creds
     if _CREDENTIALS is None:
         with prevent_stdio_inheritance():
             _CREDENTIALS, _ = google.auth.default(

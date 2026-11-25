@@ -1,0 +1,145 @@
+# Current State
+
+## Goal
+Remote GA4 MCP server where each user signs in with their own Google account
+(any email: Workspace, client domains, Gmail) and GA4 calls run with that
+user's token, so each user sees only the properties their account can access.
+
+## Deployment
+- GCP project `ga4-mcp-server-509310`, Cloud Run service `ga4-mcp-server`
+  (europe-west3), endpoint `/mcp`, port 8080.
+- Image: `europe-west3-docker.pkg.dev/ga4-mcp-server-509310/ga4-mcp/ga4-mcp-server`
+- Runtime service account `ga4-mcp@...` (no project roles; GA4 access only via
+  GA4 property grants). CI/deploy account: `ga4-mcp-builder`.
+- Cloud Run ingress `all`, invoker IAM disabled; auth is done in the app.
+
+## Status (2026-11-25)
+| Area | State |
+|---|---|
+| Auth0 JWT validation on `/mcp` (JWKS, issuer, audience, `use:mcp` scope) | Done (`analytics_mcp/server.py`) |
+| `/.well-known/oauth-protected-resource`, `/authorize` + `/token` proxies | Done |
+| GA4 calls with the user's Google token | **Coded, not deployed** (see "Per-user code" below) |
+| GA4 clients per call | Done (tools call `create_*_client()` each time) |
+| Config via env vars | **Coded, not deployed** |
+
+Effect of the deployed version: the endpoint is gated by Auth0, but every
+signed-in user still sees all properties the service account can read.
+
+## Per-user code (uncommitted, 2026-11-25)
+- `analytics_mcp/token_vault.py`: exchanges the user's Auth0 token for a Google
+  token through Token Vault and caches it per user (`sub`) until 2 min before expiry.
+  If the user has no stored Google token or it lacks `analytics.readonly`, it raises
+  `GoogleTokenError` with a "reconnect" message. Logs Auth0 error codes, never tokens.
+- `analytics_mcp/coordinator.py`: an HTTP tool call reads the verified Auth0 token from
+  that call's own request (`app.request_context.request.scope["user"]`), exchanges it,
+  and runs the tool with the user's credentials. There is no service-account fallback.
+  stdio calls are unchanged (ADC).
+- `analytics_mcp/tools/client.py`: a contextvar holds the per-call user credentials;
+  `asyncio.to_thread` in the tools copies it into the worker thread.
+- `analytics_mcp/server.py`: `/authorize` adds `connection=google-oauth2` and
+  `connection_scope=…analytics.readonly`, so only GA4 sign-ins request Analytics
+  access and the shared connection's default scopes stay unchanged. Auth0 domain
+  and audience come from env vars (defaulting to the current values).
+- Tests: `tests/token_vault_test.py`, `tests/coordinator_test.py` (13 tests pass locally).
+- Not done: `prompt=select_account`. Auth0 doesn't forward `prompt` to Google
+  as-is; it would need `upstream_params` on the shared connection, which would also
+  affect GSC and DV360. Users switch accounts by signing out of Google instead.
+
+### Cloud Run configuration needed
+| Variable | Value |
+|---|---|
+| `AUTH0_DOMAIN` | `dev-qcfguwv7uyogdyng.us.auth0.com` (default) |
+| `MCP_AUDIENCE` | `https://ga4-mcp-server-180590969315.europe-west3.run.app/mcp/` (default) |
+| `AUTH0_TOKEN_VAULT_CLIENT_ID` | `CmEQgg8fhTytLvw56fhdNRt0wOamKBc7` |
+| `AUTH0_TOKEN_VAULT_CLIENT_SECRET` | from Secret Manager (secret not created yet) |
+| `AUTH0_GOOGLE_CONNECTION` | optional, default `google-oauth2` |
+
+## Decisions
+- **Auth0** is the MCP authorization server; users sign in via a Google connection
+  using **our own Google OAuth client** (Auth0 dev keys can't request custom scopes).
+- Google scope: `https://www.googleapis.com/auth/analytics.readonly`, offline access.
+- **Consent screen: External**, because users have different email domains, including Gmail.
+  Testing mode first (≤100 test users, ~7-day sessions); verification needed for production.
+- **Token Vault** (preferred) to get the user's Google token; Management API
+  (`identities[].access_token`, self-managed refresh) only as fallback.
+- **No service-account fallback** over HTTP: no user token means an error. stdio (local) keeps ADC.
+- Google connection is the **only** enabled connection for the MCP app.
+- Add `prompt=select_account` so users with several Google accounts can pick one.
+
+## Findings
+- Token Vault is available on our tenant but not yet activated (2026-11-25).
+- Two initial test users identified (added in the GCP consent screen, not listed here).
+- Token Vault exchange (per Auth0 docs): `POST https://<domain>/oauth/token` with
+  `grant_type=urn:auth0:params:oauth:grant-type:token-exchange:federated-connection-access-token`,
+  `subject_token=<Auth0 access token>`,
+  `subject_token_type=urn:ietf:params:oauth:token-type:access_token`,
+  `requested_token_type=http://auth0.com/oauth/token-type/federated-connection-access-token`,
+  `connection=google-oauth2`, authenticated as a **Custom API Client** linked to the MCP API.
+  The response is a Google `access_token` and `expires_in`; it has no refresh token.
+- Caveat: the docs say Google tokens are stored in the vault through the **Connected
+  Accounts** flow (My Account API, MRRT), not through a plain Google login. If that holds,
+  users need a one-time "connect Google" step after sign-in, and the exchange returns
+  401 until they do it.
+
+- Shared setup (checked 2026-11-25): the Auth0 tenant, its `google-oauth2` connection
+  (our own Google client, purpose "Authentication" only) and the Google consent screen
+  (External, Testing, 0 test users) are shared with the GSC MCP and DV360 MCP apps.
+- GSC MCP and DV360 MCP use Auth0 only to gate access; their Google API calls run as one
+  shared identity (a service account or an `authorized_user` file). Neither has a per-user
+  pattern to reuse, so GA4 is the first per-user server.
+- Consequence: in Testing mode, any user whose sign-in requests `analytics.readonly`
+  (a sensitive scope) must be a listed test user.
+
+## Setup progress (2026-11-25)
+- [x] Auth0 Google connection: purpose "Authentication and Connected Accounts for Token Vault", Offline Access on.
+- [x] Google consent screen: 2 test users added; `analytics.readonly` added under Data Access.
+- [x] Google OAuth client redirect URI `https://dev-qcfguwv7uyogdyng.us.auth0.com/login/callback` confirmed.
+- [x] Custom API Client "GA4 MCP Token Vault" created for GA4 MCP API
+      (client ID `CmEQgg8fhTytLvw56fhdNRt0wOamKBc7`; secret not stored in the repo).
+- [x] `google-oauth2` connection enabled for the Custom API Client.
+- [x] GA4 MCP app (Regular Web Application): only `google-oauth2` enabled; Username-Password off.
+- [x] GSC MCP still works in claude.ai after the connection change, including a fresh
+      reconnect and sign-in (2026-11-25).
+
+## Open questions
+- Does a normal Google login (connection purpose = Authentication + Connected Accounts)
+  fill the vault, or is the separate Connected Accounts flow required? Test in the tenant.
+
+## Plan
+
+### Phase 1: Google Cloud (manual, console)
+1. Configure the OAuth consent screen as External, Testing mode; add the `analytics.readonly` scope; add test users.
+2. Create an OAuth client (Web application) with the Auth0 callback URL
+   `https://<auth0-domain>/login/callback` as an authorized redirect URI.
+3. Make sure the Analytics Admin and Data APIs are enabled in the project.
+
+### Phase 2: Auth0 (manual, dashboard)
+1. Google connection: use our client ID/secret, add the `analytics.readonly` scope, enable offline access, enable Token Vault.
+2. Enable only the Google connection for the MCP application.
+3. Create or confirm a confidential client for the server to perform the token exchange; store its secret in Secret Manager.
+4. Confirm the API (audience = MCP URL) and the `use:mcp` permission are still in place.
+
+### Phase 3: Code
+1. `tools/client.py`: per-request credentials. HTTP uses `google.oauth2.credentials.Credentials(token=...)`
+   from the current user's Google token; stdio keeps `google.auth.default()`.
+2. `coordinator.py` `call_mcp_tool`: take the verified Auth0 token from the MCP
+   request context (per request, not a contextvar captured at session start),
+   exchange it via Token Vault, and expose the credentials to `client.py`.
+3. In-memory Google token cache keyed by Auth0 `sub` until shortly before expiry;
+   a clear "re-authenticate" error if the exchange fails.
+4. Config from env vars: `AUTH0_DOMAIN`, `MCP_AUDIENCE`, `AUTH0_CLIENT_ID`; `AUTH0_CLIENT_SECRET` from Secret Manager.
+5. Pass `prompt=select_account` through the `/authorize` proxy.
+6. Unit tests: credential selection (stdio vs HTTP), cache expiry, missing token.
+
+### Phase 4: Deploy
+1. Add env vars and the secret reference to Cloud Run; grant the runtime service account `secretAccessor` on that secret.
+2. Build and deploy a new revision.
+
+### Phase 5: Verify
+1. No token / invalid token → 401.
+2. Two users with different Google accounts each see only their own properties in `get_account_summaries`.
+3. A token older than 1h still works (Token Vault refresh).
+4. stdio mode still works locally with ADC.
+
+### Phase 6: Cleanup (optional)
+Remove the `ga4-mcp` service account's GA4 property grants once per-user access is verified.

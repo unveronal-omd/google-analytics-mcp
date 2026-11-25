@@ -29,6 +29,8 @@ from mcp.server.lowlevel import Server
 from google.adk.tools.function_tool import FunctionTool
 from google.adk.tools.mcp_tool.conversion_utils import adk_to_mcp_tool_type
 
+from analytics_mcp import token_vault
+from analytics_mcp.tools.client import user_credentials
 from analytics_mcp.tools.admin.info import (
     get_account_summaries,
     list_google_ads_links,
@@ -157,8 +159,37 @@ async def list_tools() -> list[mcp_types.Tool]:
     return mcp_tools
 
 
+def _error_content(message: str) -> list[mcp_types.Content]:
+    return [
+        mcp_types.TextContent(type="text", text=json.dumps({"error": message}))
+    ]
+
+
 @app.call_tool()
 async def call_mcp_tool(name: str, arguments: dict) -> list[mcp_types.Content]:
+    # Remote (HTTP) calls carry the HTTP request; local stdio calls don't.
+    http_request = app.request_context.request
+    if http_request is None:
+        return await _run_tool(name, arguments)
+
+    # Remote calls always run as the signed-in user. There is deliberately no
+    # fallback to the server's own credentials.
+    user = http_request.scope.get("user")
+    auth0_token = getattr(user, "access_token", None)
+    if auth0_token is None or not auth0_token.client_id:
+        return _error_content("Not signed in.")
+    try:
+        google_token = await token_vault.get_google_access_token(
+            user_id=auth0_token.client_id,
+            auth0_access_token=auth0_token.token,
+        )
+    except token_vault.GoogleTokenError as e:
+        return _error_content(str(e))
+    with user_credentials(google_token):
+        return await _run_tool(name, arguments)
+
+
+async def _run_tool(name: str, arguments: dict) -> list[mcp_types.Content]:
     if name in tool_map:
         tool = tool_map[name]
         try:

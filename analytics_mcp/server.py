@@ -52,11 +52,22 @@ from mcp.server.auth.routes import (
     build_resource_metadata_url,
     create_protected_resource_routes,
 )
+from analytics_mcp.token_vault import (
+    ANALYTICS_READONLY_SCOPE,
+    DEFAULT_AUTH0_DOMAIN,
+)
 
 
-AUTH0_ISSUER = "https://dev-qcfguwv7uyogdyng.us.auth0.com/"
-MCP_AUDIENCE = "https://ga4-mcp-server-180590969315.europe-west3.run.app/mcp/"
+AUTH0_DOMAIN = os.environ.get("AUTH0_DOMAIN", DEFAULT_AUTH0_DOMAIN).strip()
+AUTH0_ISSUER = f"https://{AUTH0_DOMAIN}/"
+MCP_AUDIENCE = os.environ.get(
+    "MCP_AUDIENCE",
+    "https://ga4-mcp-server-180590969315.europe-west3.run.app/mcp/",
+).strip()
 REQUIRED_SCOPE = "use:mcp"
+AUTH0_GOOGLE_CONNECTION = (
+    os.environ.get("AUTH0_GOOGLE_CONNECTION", "").strip() or "google-oauth2"
+)
 
 
 auth_settings = AuthSettings(
@@ -126,8 +137,15 @@ async def handle_mcp(scope: Scope, receive: Receive, send: Send) -> None:
 
 
 async def authorize_proxy(request):
-    """Redirect OAuth authorization requests to Auth0."""
+    """Redirect OAuth authorization requests to Auth0.
+
+    Sends users straight to Google sign-in and asks Google for read-only
+    Analytics access for this server only, so the shared Google connection's
+    default scopes (used by other apps) stay unchanged.
+    """
     params = dict(request.query_params)
+    params.setdefault("connection", AUTH0_GOOGLE_CONNECTION)
+    params.setdefault("connection_scope", ANALYTICS_READONLY_SCOPE)
     auth0_authorize_url = f"{AUTH0_ISSUER}authorize?{urlencode(params)}"
     return RedirectResponse(auth0_authorize_url)
 
