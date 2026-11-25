@@ -17,33 +17,37 @@ user's token, so each user sees only the properties their account can access.
 | Area | State |
 |---|---|
 | Auth0 JWT validation on `/mcp` (JWKS, issuer, audience, `use:mcp` scope) | Done (`analytics_mcp/server.py`) |
-| `/.well-known/oauth-protected-resource`, `/authorize` + `/token` proxies | Done |
-| GA4 calls with the user's Google token | **Working** (2026-11-25): revision `ga4-mcp-server-00008-6qq` (branch `per-user-google-auth`, commit `63d9ac9`). The first test user completed `/connect`, and `get_account_summaries` then returned their own properties. Second-user test pending. |
+| Discovery: protected-resource metadata names this server; `/.well-known/oauth-authorization-server` | Done |
+| GA4 calls with the user's Google token | **Working** (2026-11-25). `get_account_summaries` returns the signed-in user's own properties. Second-user test pending. |
+| Google connect step inside the connector sign-in | **Working** (2026-11-25): revision `ga4-mcp-server-00010-zbq` (commit `2c6a4ee`, merged into `main`). Reconnecting in Claude runs Google sign-in and the Analytics permission screen, with no link to paste. |
 | GA4 clients per call | Done (tools call `create_*_client()` each time) |
 | Config via env vars | Deployed |
 
-Rollback: route traffic back to revision `ga4-mcp-server-00006-x5z` (service-account version):
-`gcloud run services update-traffic ga4-mcp-server --region europe-west3 --project ga4-mcp-server-509310 --to-revisions ga4-mcp-server-00006-x5z=100`
+Rollback (route traffic to an earlier revision):
+- `ga4-mcp-server-00009-49c`: automatic connect step, without the Google login hint.
+- `ga4-mcp-server-00008-6qq`: manual `/connect` link only.
+- `ga4-mcp-server-00006-x5z`: shared service-account version.
+`gcloud run services update-traffic ga4-mcp-server --region europe-west3 --project ga4-mcp-server-509310 --to-revisions <revision>=100`
 Build: the trigger `ga4-mcp-build` (manual, europe-west3) tags `:latest`; deploy by digest.
-Branch `per-user-google-auth` gets merged into `main` after the live test passes.
+Branch `per-user-google-auth` was fast-forwarded into `main` after the live test (2026-11-25).
 
-## Per-user code (uncommitted, 2026-11-25)
+## Per-user code (2026-11-25)
 - `analytics_mcp/token_vault.py`: exchanges the user's Auth0 token for a Google
   token through Token Vault and caches it per user (`sub`) until 2 min before expiry.
   If the user has no stored Google token or it lacks `analytics.readonly`, it raises
-  `GoogleTokenError` with a "reconnect" message. Logs Auth0 error codes, never tokens.
+  `GoogleTokenError` with a message that links to `/connect`. Logs Auth0 error codes, never tokens.
 - `analytics_mcp/coordinator.py`: an HTTP tool call reads the verified Auth0 token from
   that call's own request (`app.request_context.request.scope["user"]`), exchanges it,
   and runs the tool with the user's credentials. There is no service-account fallback.
   stdio calls are unchanged (ADC).
 - `analytics_mcp/tools/client.py`: a contextvar holds the per-call user credentials;
   `asyncio.to_thread` in the tools copies it into the worker thread.
-- `analytics_mcp/server.py`: `/authorize` adds `connection=google-oauth2` and
-  `connection_scope=…analytics.readonly`, so only GA4 sign-ins request Analytics
-  access and the shared connection's default scopes stay unchanged. Auth0 domain
-  and audience come from env vars (defaulting to the current values).
-- Tests: `tests/token_vault_test.py`, `tests/coordinator_test.py`, `tests/connect_test.py`
-  (19 tests pass locally).
+- `analytics_mcp/server.py`: OAuth discovery (see "Connect step built into sign-in").
+  Auth0 domain, audience and public URL come from env vars (defaulting to the current
+  values). Analytics access is requested only in the connect step, so the shared Google
+  connection's default scopes stay unchanged.
+- Tests: `tests/token_vault_test.py`, `tests/coordinator_test.py`, `tests/connect_test.py`,
+  `tests/server_test.py` (25 tests pass locally).
 - Not done: `prompt=select_account`. Auth0 doesn't forward `prompt` to Google
   as-is; it would need `upstream_params` on the shared connection, which would also
   affect GSC and DV360. Users switch accounts by signing out of Google instead.
@@ -66,7 +70,7 @@ Accounts via the My Account API):
 Flow state is kept in a signed, HttpOnly, 10-minute cookie (key = connect client secret).
 The tool error for "not connected" now includes the `/connect` link.
 
-### Connect step built into sign-in (uncommitted, 2026-11-25)
+### Connect step built into sign-in (working, 2026-11-25)
 Goal: connecting or reconnecting the connector in Claude runs the connect step automatically,
 with no link to paste.
 - The protected-resource metadata now names **this server** as the authorization server.
@@ -78,8 +82,10 @@ with no link to paste.
   so this completes without another prompt and returns to Claude.
 - claude.ai uses the GA4 MCP app's client ID (the same app as `/connect`), so no Auth0 change
   is needed. `/connect` still works by hand.
-- Risk: whether claude.ai accepts an issuer (our server) that differs from the token issuer
-  (Auth0). Rollback: route traffic back to `00008-6qq`.
+- claude.ai accepts an issuer (our server) that differs from the token issuer (Auth0); confirmed live.
+- The user sees Google twice: once to sign in to Auth0 (for the My Account token), once for the
+  Analytics permission. The email from the first sign-in is passed as `login_hint`
+  (`authorization_params`), so Google skips the second account chooser.
 
 Auth0 setup for the connect step: activate the My Account API; grant GA4 MCP user access
 with `create:me:connected_accounts`; add `/connect/callback` and `/connect/complete` to the
@@ -94,7 +100,7 @@ GA4 MCP app's Allowed Callback URLs.
 | `AUTH0_TOKEN_VAULT_CLIENT_SECRET` | Secret Manager `auth0-token-vault-client-secret:1` (readable by `ga4-mcp@`) |
 | `AUTH0_GOOGLE_CONNECTION` | optional, default `google-oauth2` |
 | `AUTH0_CONNECT_CLIENT_ID` | `UF6jaGkJtf1QANzHau8bdG2pyrWgEiZh` (GA4 MCP Regular Web App) |
-| `AUTH0_CONNECT_CLIENT_SECRET` | Secret Manager (GA4 MCP app's client secret; not created yet) |
+| `AUTH0_CONNECT_CLIENT_SECRET` | Secret Manager `auth0-ga4-mcp-client-secret:1` |
 | `PUBLIC_BASE_URL` | optional, default `https://ga4-mcp-server-180590969315.europe-west3.run.app` |
 
 ## Decisions
@@ -110,7 +116,7 @@ GA4 MCP app's Allowed Callback URLs.
 - Add `prompt=select_account` so users with several Google accounts can pick one.
 
 ## Findings
-- Token Vault is available on our tenant but not yet activated (2026-11-25).
+- Token Vault is active on our tenant (2026-11-25).
 - Two initial test users identified (added in the GCP consent screen, not listed here).
 - Token Vault exchange (per Auth0 docs): `POST https://<domain>/oauth/token` with
   `grant_type=urn:auth0:params:oauth:grant-type:token-exchange:federated-connection-access-token`,
@@ -145,8 +151,8 @@ GA4 MCP app's Allowed Callback URLs.
       reconnect and sign-in (2026-11-25).
 
 ## Open questions
-- Does a normal Google login (connection purpose = Authentication + Connected Accounts)
-  fill the vault, or is the separate Connected Accounts flow required? Test in the tenant.
+- Answered: a normal Google login does not fill the vault; the Connected Accounts flow is
+  required (now part of sign-in).
 
 ## Plan
 
