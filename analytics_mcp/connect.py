@@ -57,7 +57,7 @@ from analytics_mcp.token_vault import (
 
 _COOKIE = "ga4_connect"
 _COOKIE_MAX_AGE = 600
-_MY_ACCOUNT_SCOPES = "openid create:me:connected_accounts"
+_MY_ACCOUNT_SCOPES = "openid email create:me:connected_accounts"
 
 # Moves a connect_code delivered in the URL fragment into the query string.
 _FRAGMENT_PAGE = """<!doctype html><meta charset="utf-8"><title>Connecting…</title>
@@ -226,18 +226,25 @@ async def connect_callback(request: Request) -> Response:
         )
         if token_response.status_code != 200:
             return _fail(f"code exchange {_auth0_error(token_response)}")
-        my_account_token = token_response.json()["access_token"]
+        tokens = token_response.json()
+        my_account_token = tokens["access_token"]
 
         connect_state = secrets.token_urlsafe(24)
+        connect_body = {
+            "connection": s["connection"],
+            "redirect_uri": s["complete_url"],
+            "state": connect_state,
+            "scopes": ["openid", "profile", ANALYTICS_READONLY_SCOPE],
+        }
+        # Pre-select the Google account just used to sign in, so Google
+        # doesn't show its account chooser a second time.
+        email = _id_token_email(tokens.get("id_token"))
+        if email:
+            connect_body["authorization_params"] = {"login_hint": email}
         connect_response = await http.post(
             f"https://{s['domain']}/me/v1/connected-accounts/connect",
             headers={"Authorization": f"Bearer {my_account_token}"},
-            json={
-                "connection": s["connection"],
-                "redirect_uri": s["complete_url"],
-                "state": connect_state,
-                "scopes": ["openid", "profile", ANALYTICS_READONLY_SCOPE],
-            },
+            json=connect_body,
         )
     if connect_response.status_code not in (200, 201):
         return _fail(f"connect {_auth0_error(connect_response)}")
@@ -306,6 +313,21 @@ async def connect_complete(request: Request) -> Response:
         )
     response.delete_cookie(_COOKIE, path="/connect")
     return response
+
+
+def _id_token_email(id_token: str | None) -> str | None:
+    """Reads the email claim of an ID token.
+
+    The signature is not checked: the token comes straight from Auth0's token
+    endpoint over TLS, and the email is only used as a login hint.
+    """
+    try:
+        payload = id_token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "==="))
+        email = claims.get("email")
+        return email if isinstance(email, str) and email else None
+    except (AttributeError, IndexError, ValueError):
+        return None
 
 
 def _auth0_error(response: httpx.Response) -> str:

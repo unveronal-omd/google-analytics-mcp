@@ -14,6 +14,7 @@
 
 """Test cases for the connect (Connected Accounts) flow."""
 
+import base64
 import json
 import os
 import unittest
@@ -40,8 +41,9 @@ _ENV = {
 class FakeAuth0:
     """Answers the Auth0 calls made by the connect flow."""
 
-    def __init__(self, complete_scopes=None):
+    def __init__(self, complete_scopes=None, email="user@example.com"):
         self.calls = []
+        self.email = email
         self.complete_scopes = complete_scopes or [
             "openid",
             ANALYTICS_READONLY_SCOPE,
@@ -51,7 +53,17 @@ class FakeAuth0:
         self.calls.append(request)
         path = request.url.path
         if path == "/oauth/token":
-            return httpx.Response(200, json={"access_token": "my-account"})
+            body = {"access_token": "my-account"}
+            if self.email:
+                claims = (
+                    base64.urlsafe_b64encode(
+                        json.dumps({"email": self.email}).encode()
+                    )
+                    .decode()
+                    .rstrip("=")
+                )
+                body["id_token"] = f"h.{claims}.sig"
+            return httpx.Response(200, json=body)
         if path == "/me/v1/connected-accounts/connect":
             return httpx.Response(
                 201,
@@ -122,6 +134,10 @@ class TestConnectFlow(unittest.TestCase):
             ["openid", "profile", ANALYTICS_READONLY_SCOPE],
         )
         self.assertEqual(
+            connect_body["authorization_params"],
+            {"login_hint": "user@example.com"},
+        )
+        self.assertEqual(
             self.auth0.calls[1].headers["authorization"], "Bearer my-account"
         )
 
@@ -138,6 +154,15 @@ class TestConnectFlow(unittest.TestCase):
             complete_body["redirect_uri"],
             "https://mcp.example.com/connect/complete",
         )
+
+    def test_no_login_hint_without_email(self):
+        self.auth0.email = None
+        state = self._start()["state"][0]
+        self.client.get(
+            "/connect/callback", params={"code": "c1", "state": state}
+        )
+        connect_body = json.loads(self.auth0.calls[1].content)
+        self.assertNotIn("authorization_params", connect_body)
 
     def test_callback_rejects_wrong_state(self):
         self._start()
