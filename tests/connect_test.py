@@ -176,6 +176,59 @@ class TestConnectFlow(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("Google Analytics access missing", response.text)
 
+    def test_authorize_connects_then_resumes_sign_in(self):
+        claude_request = {
+            "response_type": "code",
+            "client_id": "web-client",
+            "redirect_uri": "https://claude.example/callback",
+            "state": "claude-state",
+            "code_challenge": "abc",
+            "code_challenge_method": "S256",
+        }
+        response = self.client.get("/authorize", params=claude_request)
+        self.assertEqual(response.status_code, 307)
+        login = parse_qs(urlparse(response.headers["location"]).query)
+        # First the connect flow's own login, not the client's request.
+        self.assertEqual(
+            login["redirect_uri"], ["https://mcp.example.com/connect/callback"]
+        )
+
+        self.client.get(
+            "/connect/callback",
+            params={"code": "c1", "state": login["state"][0]},
+        )
+        connect_state = json.loads(self.auth0.calls[1].content)["state"]
+        response = self.client.get(
+            "/connect/complete",
+            params={"connect_code": "cc1", "state": connect_state},
+        )
+        self.assertEqual(response.status_code, 307)
+        location = urlparse(response.headers["location"])
+        self.assertEqual(
+            f"{location.scheme}://{location.netloc}{location.path}",
+            "https://tenant.example.com/authorize",
+        )
+        resumed = {k: v[0] for k, v in parse_qs(location.query).items()}
+        self.assertEqual(
+            resumed, {**claude_request, "connection": "google-oauth2"}
+        )
+
+    def test_authorize_requires_client_and_redirect(self):
+        response = self.client.get("/authorize", params={"client_id": "x"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_manual_connect_does_not_redirect_at_end(self):
+        state = self._start()["state"][0]
+        self.client.get(
+            "/connect/callback", params={"code": "c1", "state": state}
+        )
+        connect_state = json.loads(self.auth0.calls[1].content)["state"]
+        response = self.client.get(
+            "/connect/complete",
+            params={"connect_code": "cc1", "state": connect_state},
+        )
+        self.assertEqual(response.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

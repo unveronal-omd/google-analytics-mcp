@@ -18,7 +18,7 @@ user's token, so each user sees only the properties their account can access.
 |---|---|
 | Auth0 JWT validation on `/mcp` (JWKS, issuer, audience, `use:mcp` scope) | Done (`analytics_mcp/server.py`) |
 | `/.well-known/oauth-protected-resource`, `/authorize` + `/token` proxies | Done |
-| GA4 calls with the user's Google token | **Deployed 2026-11-25** as revision `ga4-mcp-server-00007-xch` (branch `per-user-google-auth`, commit `8b768ce`); live test pending |
+| GA4 calls with the user's Google token | **Working** (2026-11-25): revision `ga4-mcp-server-00008-6qq` (branch `per-user-google-auth`, commit `63d9ac9`). The first test user completed `/connect`, and `get_account_summaries` then returned their own properties. Second-user test pending. |
 | GA4 clients per call | Done (tools call `create_*_client()` each time) |
 | Config via env vars | Deployed |
 
@@ -65,6 +65,21 @@ Accounts via the My Account API):
    the query or the fragment.
 Flow state is kept in a signed, HttpOnly, 10-minute cookie (key = connect client secret).
 The tool error for "not connected" now includes the `/connect` link.
+
+### Connect step built into sign-in (uncommitted, 2026-11-25)
+Goal: connecting or reconnecting the connector in Claude runs the connect step automatically,
+with no link to paste.
+- The protected-resource metadata now names **this server** as the authorization server.
+  `/.well-known/oauth-authorization-server` advertises our `/authorize`, but Auth0's token
+  and registration endpoints, so Auth0 still issues all tokens.
+- `/authorize` (`connect.authorize`) saves the client's request in the signed cookie and
+  runs the connect flow. After `/connect/complete` it redirects to Auth0 `/authorize` with
+  the saved request (plus `connection=google-oauth2`). The user already has an Auth0 session,
+  so this completes without another prompt and returns to Claude.
+- claude.ai uses the GA4 MCP app's client ID (the same app as `/connect`), so no Auth0 change
+  is needed. `/connect` still works by hand.
+- Risk: whether claude.ai accepts an issuer (our server) that differs from the token issuer
+  (Auth0). Rollback: route traffic back to `00008-6qq`.
 
 Auth0 setup for the connect step: activate the My Account API; grant GA4 MCP user access
 with `create:me:connected_accounts`; add `/connect/callback` and `/connect/complete` to the

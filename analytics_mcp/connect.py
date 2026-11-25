@@ -15,12 +15,19 @@
 """One-time "Connect Google" flow (Auth0 Connected Accounts for Token Vault).
 
 Signing in to the MCP server does not store the user's Google token in Token
-Vault. Each user opens /connect once in a browser:
+Vault, so the MCP client's sign-in runs this flow first:
 
+0. /authorize        -> the MCP client's OAuth request (this server is the
+                        advertised authorization server). The request is
+                        saved and the flow below starts. /connect starts the
+                        same flow without an MCP client.
 1. /connect          -> Auth0 login (Google) for a My Account API token.
 2. /connect/callback -> exchange the code, start a connected-accounts session
                         requesting analytics.readonly, redirect to Google.
 3. /connect/complete -> finish the session; Auth0 stores the Google tokens.
+                        If started from /authorize, continue to Auth0's
+                        /authorize with the saved request, which completes
+                        silently (the user is already signed in).
 
 Flow state lives in a short-lived signed cookie, so any instance can handle
 any step.
@@ -148,11 +155,8 @@ def _pkce_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
-async def connect_start(request: Request) -> Response:
-    """Step 1: sign the user in (Google) for a My Account API token."""
-    s = _settings(request)
-    if not (s["client_id"] and s["client_secret"]):
-        return _fail("AUTH0_CONNECT_CLIENT_ID/SECRET not configured")
+def _begin(s: dict, resume: dict | None = None) -> Response:
+    """Redirects to Auth0 login for a My Account API token."""
     state = secrets.token_urlsafe(24)
     verifier = secrets.token_urlsafe(48)
     query = urlencode(
@@ -169,9 +173,33 @@ async def connect_start(request: Request) -> Response:
         }
     )
     response = RedirectResponse(f"https://{s['domain']}/authorize?{query}")
-    return _with_cookie(
-        response, {"state": state, "verifier": verifier}, s["client_secret"]
-    )
+    flow = {"state": state, "verifier": verifier}
+    if resume:
+        flow["resume"] = resume
+    return _with_cookie(response, flow, s["client_secret"])
+
+
+async def connect_start(request: Request) -> Response:
+    """Step 1 (manual): sign the user in (Google) for a My Account token."""
+    s = _settings(request)
+    if not (s["client_id"] and s["client_secret"]):
+        return _fail("AUTH0_CONNECT_CLIENT_ID/SECRET not configured")
+    return _begin(s)
+
+
+async def authorize(request: Request) -> Response:
+    """Step 0: an MCP client's sign-in; connect Google first, then resume.
+
+    The request is forwarded to Auth0 unchanged at the end, so Auth0 still
+    validates the client ID, redirect URI and PKCE.
+    """
+    s = _settings(request)
+    if not (s["client_id"] and s["client_secret"]):
+        return _fail("AUTH0_CONNECT_CLIENT_ID/SECRET not configured")
+    resume = dict(request.query_params)
+    if not (resume.get("client_id") and resume.get("redirect_uri")):
+        return _fail("authorize request without client_id or redirect_uri")
+    return _begin(s, resume)
 
 
 async def connect_callback(request: Request) -> Response:
@@ -218,15 +246,14 @@ async def connect_callback(request: Request) -> Response:
     response = RedirectResponse(
         f"{body['connect_uri']}?{urlencode({'ticket': ticket})}"
     )
-    return _with_cookie(
-        response,
-        {
-            "connect_state": connect_state,
-            "auth_session": body["auth_session"],
-            "token": my_account_token,
-        },
-        s["client_secret"],
-    )
+    next_flow = {
+        "connect_state": connect_state,
+        "auth_session": body["auth_session"],
+        "token": my_account_token,
+    }
+    if flow.get("resume"):
+        next_flow["resume"] = flow["resume"]
+    return _with_cookie(response, next_flow, s["client_secret"])
 
 
 async def connect_complete(request: Request) -> Response:
@@ -265,6 +292,12 @@ async def connect_complete(request: Request) -> Response:
             "Google Analytics permission.",
             status=400,
         )
+    elif flow.get("resume"):
+        print("Connected account created; resuming sign-in.", file=sys.stderr)
+        resume = {"connection": s["connection"], **flow["resume"]}
+        response = RedirectResponse(
+            f"https://{s['domain']}/authorize?{urlencode(resume)}"
+        )
     else:
         print("Connected account created.", file=sys.stderr)
         response = _page(
@@ -287,6 +320,7 @@ def _auth0_error(response: httpx.Response) -> str:
 
 
 routes = [
+    Route("/authorize", endpoint=authorize, methods=["GET"]),
     Route("/connect", endpoint=connect_start, methods=["GET"]),
     Route("/connect/callback", endpoint=connect_callback, methods=["GET"]),
     Route("/connect/complete", endpoint=connect_complete, methods=["GET"]),

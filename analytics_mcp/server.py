@@ -31,7 +31,7 @@ from collections.abc import AsyncIterator
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.applications import Starlette
 from starlette.routing import Mount, Route
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import JSONResponse, Response
 from starlette.requests import Request
 import httpx
 from urllib.parse import urlencode
@@ -54,7 +54,6 @@ from mcp.server.auth.routes import (
 )
 from analytics_mcp import connect
 from analytics_mcp.token_vault import (
-    ANALYTICS_READONLY_SCOPE,
     DEFAULT_AUTH0_DOMAIN,
     DEFAULT_PUBLIC_BASE_URL,
 )
@@ -66,13 +65,18 @@ MCP_AUDIENCE = os.environ.get(
     "MCP_AUDIENCE", f"{DEFAULT_PUBLIC_BASE_URL}/mcp/"
 ).strip()
 REQUIRED_SCOPE = "use:mcp"
-AUTH0_GOOGLE_CONNECTION = (
-    os.environ.get("AUTH0_GOOGLE_CONNECTION", "").strip() or "google-oauth2"
+PUBLIC_BASE_URL = (
+    os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    or DEFAULT_PUBLIC_BASE_URL
 )
+# This server is advertised as the authorization server so that MCP clients
+# start sign-in at its /authorize (which adds the Google connect step).
+# Tokens are still issued by Auth0.
+SERVER_ISSUER = AnyHttpUrl(PUBLIC_BASE_URL)
 
 
 auth_settings = AuthSettings(
-    issuer_url=AnyHttpUrl(AUTH0_ISSUER),
+    issuer_url=SERVER_ISSUER,
     resource_server_url=AnyHttpUrl(MCP_AUDIENCE),
     required_scopes=[REQUIRED_SCOPE],
     validate_token_resource=False,
@@ -137,18 +141,25 @@ async def handle_mcp(scope: Scope, receive: Receive, send: Send) -> None:
     await session_manager.handle_request(scope, receive, send)
 
 
-async def authorize_proxy(request):
-    """Redirect OAuth authorization requests to Auth0.
-
-    Sends users straight to Google sign-in and asks Google for read-only
-    Analytics access for this server only, so the shared Google connection's
-    default scopes (used by other apps) stay unchanged.
-    """
-    params = dict(request.query_params)
-    params.setdefault("connection", AUTH0_GOOGLE_CONNECTION)
-    params.setdefault("connection_scope", ANALYTICS_READONLY_SCOPE)
-    auth0_authorize_url = f"{AUTH0_ISSUER}authorize?{urlencode(params)}"
-    return RedirectResponse(auth0_authorize_url)
+async def authorization_server_metadata(request: Request):
+    """OAuth metadata (RFC 8414): sign-in here, tokens and clients at Auth0."""
+    return JSONResponse(
+        {
+            "issuer": str(SERVER_ISSUER),
+            "authorization_endpoint": f"{PUBLIC_BASE_URL}/authorize",
+            "token_endpoint": f"{AUTH0_ISSUER}oauth/token",
+            "registration_endpoint": f"{AUTH0_ISSUER}oidc/register",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": [
+                "client_secret_basic",
+                "client_secret_post",
+                "none",
+            ],
+            "scopes_supported": [REQUIRED_SCOPE],
+        }
+    )
 
 
 async def token_proxy(request: Request):
@@ -188,7 +199,11 @@ protected_mcp = RequireAuthMiddleware(
 
 http_app = Starlette(
     routes=[
-        Route("/authorize", endpoint=authorize_proxy, methods=["GET"]),
+        Route(
+            "/.well-known/oauth-authorization-server",
+            endpoint=authorization_server_metadata,
+            methods=["GET"],
+        ),
         Route("/token", endpoint=token_proxy, methods=["POST"]),
         *connect.routes,
         *create_protected_resource_routes(
