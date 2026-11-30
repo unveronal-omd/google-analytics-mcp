@@ -27,6 +27,7 @@ _ENV = {
     "AUTH0_DOMAIN": "tenant.example.com",
     "AUTH0_TOKEN_VAULT_CLIENT_ID": "vault-client",
     "AUTH0_TOKEN_VAULT_CLIENT_SECRET": "vault-secret",
+    "AUTH0_GOOGLE_VAULT_CONNECTION": "google-ga4-vault",
 }
 
 
@@ -70,7 +71,7 @@ class TestTokenVault(unittest.IsolatedAsyncioTestCase):
         sent = json.loads(calls[0].content)
         self.assertEqual(sent["subject_token"], "auth0-token")
         self.assertEqual(sent["client_id"], "vault-client")
-        self.assertEqual(sent["connection"], "google-oauth2")
+        self.assertEqual(sent["connection"], "google-ga4-vault")
         self.assertEqual(
             sent["grant_type"],
             "urn:auth0:params:oauth:grant-type:token-exchange:"

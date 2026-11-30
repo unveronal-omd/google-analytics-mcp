@@ -74,8 +74,11 @@ def _config() -> tuple[str, str, str, str]:
     client_secret = os.environ.get(
         "AUTH0_TOKEN_VAULT_CLIENT_SECRET", ""
     ).strip()
+    # The connection that stores the user's Google tokens (Connected
+    # Accounts), separate from the login connection.
     connection = (
-        os.environ.get("AUTH0_GOOGLE_CONNECTION", "").strip() or "google-oauth2"
+        os.environ.get("AUTH0_GOOGLE_VAULT_CONNECTION", "").strip()
+        or "google-oauth2"
     )
     if not (domain and client_id and client_secret):
         print(

@@ -98,7 +98,8 @@ GA4 MCP app's Allowed Callback URLs.
 | `MCP_AUDIENCE` | `https://ga4-mcp-server-180590969315.europe-west3.run.app/mcp/` (default) |
 | `AUTH0_TOKEN_VAULT_CLIENT_ID` | `CmEQgg8fhTytLvw56fhdNRt0wOamKBc7` |
 | `AUTH0_TOKEN_VAULT_CLIENT_SECRET` | Secret Manager `auth0-token-vault-client-secret:1` (readable by `ga4-mcp@`) |
-| `AUTH0_GOOGLE_CONNECTION` | optional, default `google-oauth2` |
+| `AUTH0_GOOGLE_CONNECTION` | optional, default `google-oauth2` (login connection) |
+| `AUTH0_GOOGLE_VAULT_CONNECTION` | `google-ga4-vault` (stores Google tokens; default `google-oauth2`) |
 | `AUTH0_CONNECT_CLIENT_ID` | `UF6jaGkJtf1QANzHau8bdG2pyrWgEiZh` (GA4 MCP Regular Web App) |
 | `AUTH0_CONNECT_CLIENT_SECRET` | Secret Manager `auth0-ga4-mcp-client-secret:1` |
 | `PUBLIC_BASE_URL` | optional, default `https://ga4-mcp-server-180590969315.europe-west3.run.app` |
@@ -149,6 +150,20 @@ GA4 MCP app's Allowed Callback URLs.
 - [x] GA4 MCP app (Regular Web Application): only `google-oauth2` enabled; Username-Password off.
 - [x] GSC MCP still works in claude.ai after the connection change, including a fresh
       reconnect and sign-in (2026-11-25).
+
+## Separate GA4 token connection (in progress, 2026-11-30)
+GA4 and Google Ads stored their Google tokens in the shared `google-oauth2` connection.
+GA4 now gets its own connection, following the DV360 pattern (`google-dv360-vault`):
+- Login stays on `google-oauth2` (`AUTH0_GOOGLE_CONNECTION`).
+- Tokens are stored in `google-ga4-vault` (`con_b6B4uJDXFTsgzeZh`; authentication off,
+  Connected Accounts on, offline access, same Google OAuth client). It is enabled for
+  GA4 MCP and GA4 MCP Token Vault. Used by the connected-account step and the Token Vault
+  exchange (`AUTH0_GOOGLE_VAULT_CONNECTION`).
+- [x] Code split and tests; connection created and enabled (via Management API).
+- [ ] Google client secret set on `google-ga4-vault` (dashboard; the API can't read it).
+- [ ] Build, deploy with `AUTH0_GOOGLE_VAULT_CONNECTION=google-ga4-vault`, reconnect, verify.
+- [ ] Afterwards: disable `google-oauth2` for GA4 MCP Token Vault (as for DV360).
+- Every GA4 user must reconnect once after the switch.
 
 ## Open questions
 - Answered: a normal Google login does not fill the vault; the Connected Accounts flow is

@@ -35,6 +35,7 @@ _ENV = {
     "AUTH0_CONNECT_CLIENT_ID": "web-client",
     "AUTH0_CONNECT_CLIENT_SECRET": "web-secret",
     "PUBLIC_BASE_URL": "https://mcp.example.com",
+    "AUTH0_GOOGLE_VAULT_CONNECTION": "google-ga4-vault",
 }
 
 
@@ -222,7 +223,10 @@ class TestConnectFlow(unittest.TestCase):
             "/connect/callback",
             params={"code": "c1", "state": login["state"][0]},
         )
-        connect_state = json.loads(self.auth0.calls[1].content)["state"]
+        connect_body = json.loads(self.auth0.calls[1].content)
+        # Tokens are stored in the vault connection, not the login one.
+        self.assertEqual(connect_body["connection"], "google-ga4-vault")
+        connect_state = connect_body["state"]
         response = self.client.get(
             "/connect/complete",
             params={"connect_code": "cc1", "state": connect_state},

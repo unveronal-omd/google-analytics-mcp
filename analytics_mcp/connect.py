@@ -81,7 +81,13 @@ def _settings(request: Request) -> dict:
         "client_secret": os.environ.get(
             "AUTH0_CONNECT_CLIENT_SECRET", ""
         ).strip(),
+        # Login connection (Auth0 sign-in).
         "connection": os.environ.get("AUTH0_GOOGLE_CONNECTION", "").strip()
+        or "google-oauth2",
+        # Connection that stores the user's Google tokens for Token Vault.
+        "vault_connection": os.environ.get(
+            "AUTH0_GOOGLE_VAULT_CONNECTION", ""
+        ).strip()
         or "google-oauth2",
         "callback_url": f"{base}/connect/callback",
         "complete_url": f"{base}/connect/complete",
@@ -231,7 +237,7 @@ async def connect_callback(request: Request) -> Response:
 
         connect_state = secrets.token_urlsafe(24)
         connect_body = {
-            "connection": s["connection"],
+            "connection": s["vault_connection"],
             "redirect_uri": s["complete_url"],
             "state": connect_state,
             "scopes": ["openid", "profile", ANALYTICS_READONLY_SCOPE],
