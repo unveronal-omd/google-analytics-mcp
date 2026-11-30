@@ -24,6 +24,7 @@ user's token, so each user sees only the properties their account can access.
 | Config via env vars | Deployed |
 
 Rollback (route traffic to an earlier revision):
+- `ga4-mcp-server-00010-zbq`: tokens in the shared `google-oauth2` connection.
 - `ga4-mcp-server-00009-49c`: automatic connect step, without the Google login hint.
 - `ga4-mcp-server-00008-6qq`: manual `/connect` link only.
 - `ga4-mcp-server-00006-x5z`: shared service-account version.
@@ -151,18 +152,23 @@ GA4 MCP app's Allowed Callback URLs.
 - [x] GSC MCP still works in claude.ai after the connection change, including a fresh
       reconnect and sign-in (2026-11-25).
 
-## Separate GA4 token connection (in progress, 2026-11-30)
+## Separate GA4 token connection (working, 2026-11-30)
 GA4 and Google Ads stored their Google tokens in the shared `google-oauth2` connection.
 GA4 now gets its own connection, following the DV360 pattern (`google-dv360-vault`):
 - Login stays on `google-oauth2` (`AUTH0_GOOGLE_CONNECTION`).
 - Tokens are stored in `google-ga4-vault` (`con_b6B4uJDXFTsgzeZh`; authentication off,
-  Connected Accounts on, offline access, same Google OAuth client). It is enabled for
+  Connected Accounts on, offline access, its own Google OAuth client `GA4 MCP Token Vault`
+  `180590969315-uko1rb1b…`). It is enabled for
   GA4 MCP and GA4 MCP Token Vault. Used by the connected-account step and the Token Vault
   exchange (`AUTH0_GOOGLE_VAULT_CONNECTION`).
 - [x] Code split and tests; connection created and enabled (via Management API).
-- [ ] Google client secret set on `google-ga4-vault` (dashboard; the API can't read it).
-- [ ] Build, deploy with `AUTH0_GOOGLE_VAULT_CONNECTION=google-ga4-vault`, reconnect, verify.
-- [ ] Afterwards: disable `google-oauth2` for GA4 MCP Token Vault (as for DV360).
+- [x] Own Google OAuth client set on `google-ga4-vault` (the shared `GA4 MCP Auth0` client
+      already had Google's maximum of 2 secrets, and existing secrets can't be viewed).
+- [x] Deployed `ga4-mcp-server-00011-4kf` (commit `aa2da6d`) with
+      `AUTH0_GOOGLE_VAULT_CONNECTION=google-ga4-vault`. Verified: reconnect stores the account
+      in `google-ga4-vault` and the Token Vault exchange uses it (Auth0 logs).
+- [x] `google-oauth2` disabled for GA4 MCP Token Vault (as for DV360). Re-enable it before
+      rolling back to `00010-zbq`.
 - Every GA4 user must reconnect once after the switch.
 
 ## Open questions
